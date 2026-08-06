@@ -6,7 +6,7 @@ import calendar
 st.set_page_config(page_title="Generador de Informes de Reservas", layout="centered")
 
 st.title("📋 Generador de Informes Diarios (Entradas y Salidas)")
-st.write("Suba el archivo de reservas para generar el informe mensual consolidado en formato tabla.")
+st.write("Suba el archivo de reservas para generar el informe mensual en formato tabla con detección automática de cambios el mismo día.")
 
 uploaded_file = st.file_uploader("Subir archivo Excel (.xlsx)", type=["xlsx", "xls"])
 
@@ -18,7 +18,7 @@ def consolidar_todas_las_hojas(excel_file):
     for hoja in hojas:
         try:
             df = pd.read_excel(excel_file, sheet_name=hoja)
-            if not df.empty and len(df.columns) >= 4:
+            if not df.empty and len(df.columns) >= 3:
                 df_sub = df.iloc[:, :4].copy()
                 df_sub.columns = ['ENTRADA', 'SALIDA', 'VIVIENDA', 'NUMERO VIAJEROS']
                 
@@ -26,6 +26,8 @@ def consolidar_todas_las_hojas(excel_file):
                 df_sub['SALIDA'] = pd.to_datetime(df_sub['SALIDA'], errors='coerce')
                 
                 df_sub = df_sub.dropna(subset=['ENTRADA', 'SALIDA'])
+                # Limpieza de nombre de vivienda para comparaciones exactas
+                df_sub['VIVIENDA_CLEAN'] = df_sub['VIVIENDA'].astype(str).str.strip()
                 lista_dfs.append(df_sub)
         except Exception:
             continue
@@ -36,9 +38,13 @@ def consolidar_todas_las_hojas(excel_file):
     return pd.DataFrame()
 
 def generar_resumen_diario_mes(df_global, fecha_inicio, fecha_fin):
-    """Filtra por el rango de fechas del mes y consolida entradas/salidas diarias."""
+    """Filtra por el rango de fechas del mes y consolida entradas/salidas identificando coincidencias."""
     rango_fechas = pd.date_range(start=fecha_inicio, end=fecha_fin, freq='D')
     filas_resumen = []
+    
+    # Creamos un conjunto (fecha, vivienda_normalizada) para búsquedas ultrarrápidas
+    entradas_set = set(zip(df_global['ENTRADA'], df_global['VIVIENDA_CLEAN'].str.upper()))
+    salidas_set = set(zip(df_global['SALIDA'], df_global['VIVIENDA_CLEAN'].str.upper()))
     
     for fecha in rango_fechas:
         df_ent = df_global[df_global['ENTRADA'] == fecha]
@@ -47,47 +53,54 @@ def generar_resumen_diario_mes(df_global, fecha_inicio, fecha_fin):
         if df_ent.empty and df_sal.empty:
             continue
             
-        list_entradas = []
+        list_entradas_raw = []
         for _, r in df_ent.iterrows():
-            viv = str(r['VIVIENDA']).strip() if pd.notnull(r['VIVIENDA']) else ""
+            viv = r['VIVIENDA_CLEAN']
             viajeros = str(r['NUMERO VIAJEROS']).strip() if pd.notnull(r['NUMERO VIAJEROS']) else ""
-            if viajeros and viajeros.lower() != 'nan':
-                list_entradas.append(f"{viv} ({viajeros})")
-            else:
-                list_entradas.append(f"{viv}")
+            
+            # Verificar si esta misma vivienda tiene SALIDA este mismo día
+            es_cambio = (fecha, viv.upper()) in salidas_set
+            
+            texto_viv = f"{viv} ({viajeros})" if (viajeros and viajeros.lower() != 'nan') else viv
+            list_entradas_raw.append({'texto': texto_viv, 'es_cambio': es_cambio})
                 
-        list_salidas = []
+        list_salidas_raw = []
         for _, r in df_sal.iterrows():
-            viv = str(r['VIVIENDA']).strip() if pd.notnull(r['VIVIENDA']) else ""
+            viv = r['VIVIENDA_CLEAN']
             if viv and viv.lower() != 'nan':
-                list_salidas.append(viv)
-                
-        str_entradas = "\n".join(list_entradas) if list_entradas else "-"
-        str_salidas = "\n".join(list_salidas) if list_salidas else "-"
+                # Verificar si esta misma vivienda tiene ENTRADA este mismo día
+                es_cambio = (fecha, viv.upper()) in entradas_set
+                list_salidas_raw.append({'texto': viv, 'es_cambio': es_cambio})
+        
+        # Formato texto para vista previa en pantalla
+        str_entradas_preview = "\n".join([f"{item['texto']} ⚠️ [CAMBIO]" if item['es_cambio'] else item['texto'] for item in list_entradas_raw]) if list_entradas_raw else "-"
+        str_salidas_preview = "\n".join([f"{item['texto']} ⚠️ [CAMBIO]" if item['es_cambio'] else item['texto'] for item in list_salidas_raw]) if list_salidas_raw else "-"
         
         filas_resumen.append({
             'FECHA': fecha.strftime('%d/%m/%Y'),
-            'ENTRADAS': str_entradas,
-            'SALIDAS': str_salidas,
-            'Nº ENTRADAS': len(list_entradas),
-            'Nº SALIDAS': len(list_salidas)
+            'ENTRADAS_RAW': list_entradas_raw,
+            'SALIDAS_RAW': list_salidas_raw,
+            'ENTRADAS': str_entradas_preview,
+            'SALIDAS': str_salidas_preview,
+            'Nº ENTRADAS': len(list_entradas_raw),
+            'Nº SALIDAS': len(list_salidas_raw)
         })
         
     return pd.DataFrame(filas_resumen)
 
 def crear_pdf(df_resumen, nombre_hoja):
-    """Genera un PDF en formato tabla vertical con colores de filas intercalados (Azul y Blanco)."""
+    """Genera un PDF con formato tabla y resalta en rojo/negrita/subrayado las entradas y salidas coincidentes."""
     pdf = FPDF(orientation='P', unit='mm', format='A4')
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
     
-    # Título principal en Azul
+    # Título principal
     pdf.set_font("Helvetica", 'B', 14)
     pdf.set_text_color(30, 90, 150)
     pdf.cell(0, 8, f"REPORTE DIARIO DE ENTRADAS Y SALIDAS - {nombre_hoja.strip().upper()}", ln=True, align='C')
     pdf.ln(4)
     
-    # Anchos de columna (Suma total = 190 mm para A4 vertical)
+    # Anchos de columna
     w_fecha = 22
     w_entradas = 75
     w_salidas = 65
@@ -105,22 +118,44 @@ def crear_pdf(df_resumen, nombre_hoja):
         pdf.cell(w_num_ent, 8, "ENT.", border=1, align='C', fill=True)
         pdf.cell(w_num_sal, 8, "SAL.", border=1, align='C', fill=True)
         pdf.ln()
-        pdf.set_text_color(0, 0, 0) # Restaurar texto a negro
+        pdf.set_text_color(0, 0, 0) # Restaurar a negro
 
     imprimir_cabecera()
-    pdf.set_font("Helvetica", '', 8)
     
+    def render_celda_lista(pdf, x, y, width, line_height, items_raw):
+        """Escribe elemento por elemento aplicando formato especial (Rojo, Negrita, Subrayado) si hay cambio el mismo día."""
+        pdf.set_xy(x, y)
+        if not items_raw:
+            pdf.set_font("Helvetica", '', 8)
+            pdf.set_text_color(0, 0, 0)
+            pdf.cell(width, line_height, "-", border=0, align='L')
+            return
+            
+        for item in items_raw:
+            if item['es_cambio']:
+                pdf.set_font("Helvetica", 'BU', 8) # BOLD + UNDERLINE
+                pdf.set_text_color(190, 30, 30)   # ROJO DE ADVERTENCIA
+                texto_mostrar = f"{item['texto']} *"
+            else:
+                pdf.set_font("Helvetica", '', 8)
+                pdf.set_text_color(0, 0, 0)
+                texto_mostrar = item['texto']
+                
+            pdf.cell(width, line_height, texto_mostrar, border=0, align='L')
+            y += line_height
+            pdf.set_xy(x, y)
+            
+        pdf.set_font("Helvetica", '', 8)
+        pdf.set_text_color(0, 0, 0)
+
     for idx, row in df_resumen.iterrows():
         fecha_str = str(row['FECHA'])
-        ent_str = str(row['ENTRADAS'])
-        sal_str = str(row['SALIDAS'])
+        items_ent = row['ENTRADAS_RAW']
+        items_sal = row['SALIDAS_RAW']
         num_ent = str(row['Nº ENTRADAS'])
         num_sal = str(row['Nº SALIDAS'])
         
-        lineas_ent = len(ent_str.split('\n'))
-        lineas_sal = len(sal_str.split('\n'))
-        max_lineas = max(lineas_ent, lineas_sal, 1)
-        
+        max_lineas = max(len(items_ent), len(items_sal), 1)
         altura_linea = 4.5
         h_row = max_lineas * altura_linea
         y_start = pdf.get_y()
@@ -128,10 +163,9 @@ def crear_pdf(df_resumen, nombre_hoja):
         if y_start + h_row > 270:
             pdf.add_page()
             imprimir_cabecera()
-            pdf.set_font("Helvetica", '', 8)
             y_start = pdf.get_y()
 
-        # Fondo intercalado: Azul suave en pares, Blanco en impares
+        # Fondo intercalado (Azul claro / Blanco)
         if idx % 2 == 0:
             pdf.set_fill_color(230, 242, 250)
         else:
@@ -140,17 +174,26 @@ def crear_pdf(df_resumen, nombre_hoja):
         # Dibujar rectángulo de fondo para la fila
         pdf.rect(10, y_start, total_w, h_row, style='F')
 
-        # Celdas con bordes visibles
+        # 1. FECHA
         pdf.cell(w_fecha, h_row, fecha_str, border=1, align='C')
         
-        x_curr = pdf.get_x()
-        pdf.multi_cell(w_entradas, altura_linea, ent_str, border=1, align='L')
-        pdf.set_xy(x_curr + w_entradas, y_start)
+        # 2. ENTRADAS
+        x_ent = pdf.get_x()
+        render_celda_lista(pdf, x_ent, y_start, w_entradas, altura_linea, items_ent)
+        pdf.set_xy(x_ent, y_start)
+        pdf.cell(w_entradas, h_row, "", border=1) # Dibujar borde exterior
         
-        x_curr = pdf.get_x()
-        pdf.multi_cell(w_salidas, altura_linea, sal_str, border=1, align='L')
-        pdf.set_xy(x_curr + w_salidas, y_start)
+        # 3. SALIDAS
+        x_sal = x_ent + w_entradas
+        render_celda_lista(pdf, x_sal, y_start, w_salidas, altura_linea, items_sal)
+        pdf.set_xy(x_sal, y_start)
+        pdf.cell(w_salidas, h_row, "", border=1) # Dibujar borde exterior
         
+        # 4. SUMATORIOS
+        x_num = x_sal + w_salidas
+        pdf.set_xy(x_num, y_start)
+        pdf.set_font("Helvetica", '', 8)
+        pdf.set_text_color(0, 0, 0)
         pdf.cell(w_num_ent, h_row, num_ent, border=1, align='C')
         pdf.cell(w_num_sal, h_row, num_sal, border=1, align='C')
         
@@ -186,8 +229,10 @@ if uploaded_file is not None:
                 
                 if not df_resumen.empty:
                     st.subheader(f"Vista previa del Reporte Diario - {hoja_seleccionada}")
-                    st.info("ℹ️ Este reporte incluye salidas de reservas iniciadas en meses anteriores.")
-                    st.dataframe(df_resumen, use_container_width=True)
+                    st.info("ℹ️ Las viviendas marcadas con **( * )** o **⚠️ [CAMBIO]** tienen salida y entrada el mismo día.")
+                    
+                    # Mostrar tabla sin columnas técnicas internas
+                    st.dataframe(df_resumen[['FECHA', 'ENTRADAS', 'SALIDAS', 'Nº ENTRADAS', 'Nº SALIDAS']], use_container_width=True)
                     
                     pdf_bytes = crear_pdf(df_resumen, hoja_seleccionada)
                     
