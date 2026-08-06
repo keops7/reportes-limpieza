@@ -1,9 +1,8 @@
 import streamlit as st
 import pandas as pd
 from fpdf import FPDF
-import io
 
-st.set_page_config(page_title="Generador de Informes de Reservas", layout="wide")
+st.set_page_config(page_title="Generador de Informes de Reservas", layout="centered")
 
 st.title("📋 Generador de Informes Diarios (Entradas y Salidas)")
 st.write("Suba el archivo de reservas en Excel para generar el informe diario agrupado de la pestaña que elija.")
@@ -12,7 +11,7 @@ st.write("Suba el archivo de reservas en Excel para generar el informe diario ag
 uploaded_file = st.file_uploader("Subir archivo Excel (.xlsx)", type=["xlsx", "xls"])
 
 def generar_resumen_diario(df):
-    """Procesa el dataframe para agrupar entradas y salidas por fecha (DD/MM/YYYY)."""
+    """Procesa el dataframe para agrupar entradas y salidas por fecha (DD/MM/YYYY) con saltos de línea."""
     # Convertir a datetime
     df.iloc[:, 0] = pd.to_datetime(df.iloc[:, 0], errors='coerce') # ENTRADA
     df.iloc[:, 1] = pd.to_datetime(df.iloc[:, 1], errors='coerce') # SALIDA
@@ -34,16 +33,13 @@ def generar_resumen_diario(df):
     filas_resumen = []
     
     for fecha in rango_fechas:
-        # Entradas del día
         df_ent = df[df.iloc[:, 0] == fecha]
-        # Salidas del día
         df_sal = df[df.iloc[:, 1] == fecha]
         
-        # Si no hay movimiento ese día, se omite o se procesa según preferencia
         if df_ent.empty and df_sal.empty:
             continue
             
-        # Construir lista de entradas con formato: VIVIENDA (Nº VIAJEROS)
+        # Lista de entradas: Vivienda (Nº Viajeros)
         list_entradas = []
         for _, r in df_ent.iterrows():
             viv = str(r.iloc[2]).strip() if pd.notnull(r.iloc[2]) else ""
@@ -53,17 +49,21 @@ def generar_resumen_diario(df):
             else:
                 list_entradas.append(f"{viv}")
                 
-        # Construir lista de salidas con formato: VIVIENDA
+        # Lista de salidas: Vivienda
         list_salidas = []
         for _, r in df_sal.iterrows():
             viv = str(r.iloc[2]).strip() if pd.notnull(r.iloc[2]) else ""
             if viv:
                 list_salidas.append(viv)
                 
+        # Unir por saltos de línea (\n)
+        str_entradas = "\n".join(list_entradas) if list_entradas else "-"
+        str_salidas = "\n".join(list_salidas) if list_salidas else "-"
+        
         filas_resumen.append({
             'FECHA': fecha.strftime('%d/%m/%Y'),
-            'ENTRADAS': " ".join(list_entradas) if list_entradas else "-",
-            'SALIDAS': " ".join(list_salidas) if list_salidas else "-",
+            'ENTRADAS': str_entradas,
+            'SALIDAS': str_salidas,
             'Nº ENTRADAS': len(list_entradas),
             'Nº SALIDAS': len(list_salidas)
         })
@@ -71,8 +71,8 @@ def generar_resumen_diario(df):
     return pd.DataFrame(filas_resumen)
 
 def crear_pdf(df_resumen, nombre_hoja):
-    """Genera un PDF en formato apaisado (Landscape) para mayor legibilidad."""
-    pdf = FPDF(orientation='L', unit='mm', format='A4')
+    """Genera un PDF en formato vertical (Portrait) con retorno de carro por vivienda."""
+    pdf = FPDF(orientation='P', unit='mm', format='A4')
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
     
@@ -81,23 +81,24 @@ def crear_pdf(df_resumen, nombre_hoja):
     pdf.cell(0, 8, f"REPORTE DIARIO DE ENTRADAS Y SALIDAS - {nombre_hoja.strip().upper()}", ln=True, align='C')
     pdf.ln(4)
     
-    # Anchos para formato Horizontal A4 (Ancho total disponible ~277mm)
-    w_fecha = 25
-    w_entradas = 115
-    w_salidas = 85
-    w_num_ent = 26
-    w_num_sal = 26
+    # Anchos para formato Vertical A4 (Suma total = 190 mm)
+    w_fecha = 22
+    w_entradas = 75
+    w_salidas = 65
+    w_num_ent = 14
+    w_num_sal = 14
     
-    # Encabezados de la tabla
-    pdf.set_font("Helvetica", 'B', 9)
-    pdf.set_fill_color(220, 220, 220)
-    
-    pdf.cell(w_fecha, 7, "FECHA", border=1, align='C', fill=True)
-    pdf.cell(w_entradas, 7, "ENTRADAS (VIVIENDA Y HUÉSPEDES)", border=1, align='C', fill=True)
-    pdf.cell(w_salidas, 7, "SALIDAS (VIVIENDA)", border=1, align='C', fill=True)
-    pdf.cell(w_num_ent, 7, "Nº ENTRADAS", border=1, align='C', fill=True)
-    pdf.cell(w_num_sal, 7, "Nº SALIDAS", border=1, align='C', fill=True)
-    pdf.ln()
+    def imprimir_cabecera():
+        pdf.set_font("Helvetica", 'B', 8)
+        pdf.set_fill_color(220, 220, 220)
+        pdf.cell(w_fecha, 7, "FECHA", border=1, align='C', fill=True)
+        pdf.cell(w_entradas, 7, "ENTRADAS (VIVIENDA Y HUÉSPEDES)", border=1, align='C', fill=True)
+        pdf.cell(w_salidas, 7, "SALIDAS (VIVIENDA)", border=1, align='C', fill=True)
+        pdf.cell(w_num_ent, 7, "ENT.", border=1, align='C', fill=True)
+        pdf.cell(w_num_sal, 7, "SAL.", border=1, align='C', fill=True)
+        pdf.ln()
+
+    imprimir_cabecera()
     
     # Filas de datos
     pdf.set_font("Helvetica", '', 8)
@@ -109,49 +110,40 @@ def crear_pdf(df_resumen, nombre_hoja):
         num_ent = str(row['Nº ENTRADAS'])
         num_sal = str(row['Nº SALIDAS'])
         
-        # Calcular altura según el texto más largo
-        # 115mm caben aprox 75 caracteres por línea; 85mm caben aprox 55 caracteres por línea.
-        lines_ent = (len(ent_str) // 75) + 1
-        lines_sal = (len(sal_str) // 55) + 1
-        max_lines = max(lines_ent, lines_sal, 1)
-        h_row = max(6, max_lines * 5)
+        # Calcular cuántas líneas tiene cada celda
+        lineas_ent = len(ent_str.split('\n'))
+        lineas_sal = len(sal_str.split('\n'))
+        max_lineas = max(lineas_ent, lineas_sal, 1)
         
-        # Coordenadas X, Y actuales
-        x_start = pdf.get_x()
+        altura_linea = 4.5
+        h_row = max_lineas * altura_linea
+        
         y_start = pdf.get_y()
         
-        # Verificar si la fila cabe en la página
-        if y_start + h_row > 195:
+        # Si la fila sobrepasa la página, añadir página e imprimir cabecera
+        if y_start + h_row > 270:
             pdf.add_page()
-            # Reimprimir encabezados en nueva página
-            pdf.set_font("Helvetica", 'B', 9)
-            pdf.set_fill_color(220, 220, 220)
-            pdf.cell(w_fecha, 7, "FECHA", border=1, align='C', fill=True)
-            pdf.cell(w_entradas, 7, "ENTRADAS (VIVIENDA Y HUÉSPEDES)", border=1, align='C', fill=True)
-            pdf.cell(w_salidas, 7, "SALIDAS (VIVIENDA)", border=1, align='C', fill=True)
-            pdf.cell(w_num_ent, 7, "Nº ENTRADAS", border=1, align='C', fill=True)
-            pdf.cell(w_num_sal, 7, "Nº SALIDAS", border=1, align='C', fill=True)
-            pdf.ln()
+            imprimir_cabecera()
             pdf.set_font("Helvetica", '', 8)
-            x_start = pdf.get_x()
             y_start = pdf.get_y()
 
-        # Columna FECHA
+        # 1. Columna FECHA
         pdf.cell(w_fecha, h_row, fecha_str, border=1, align='C')
         
-        # Columna ENTRADAS (MultiCell)
+        # 2. Columna ENTRADAS (MultiCell)
         x_curr = pdf.get_x()
-        pdf.multi_cell(w_entradas, 5, ent_str, border=1, align='L')
+        pdf.multi_cell(w_entradas, altura_linea, ent_str, border=1, align='L')
         pdf.set_xy(x_curr + w_entradas, y_start)
         
-        # Columna SALIDAS (MultiCell)
+        # 3. Columna SALIDAS (MultiCell)
         x_curr = pdf.get_x()
-        pdf.multi_cell(w_salidas, 5, sal_str, border=1, align='L')
+        pdf.multi_cell(w_salidas, altura_linea, sal_str, border=1, align='L')
         pdf.set_xy(x_curr + w_salidas, y_start)
         
-        # Sumatorios
+        # 4. Sumatorios
         pdf.cell(w_num_ent, h_row, num_ent, border=1, align='C')
         pdf.cell(w_num_sal, h_row, num_sal, border=1, align='C')
+        
         pdf.ln(h_row)
 
     return bytes(pdf.output())
@@ -166,17 +158,14 @@ if uploaded_file is not None:
         df_raw = pd.read_excel(uploaded_file, sheet_name=hoja_seleccionada)
         
         if not df_raw.empty and len(df_raw.columns) >= 4:
-            # Procesar el resumen diario agrupado
             df_resumen = generar_resumen_diario(df_raw)
             
             if not df_resumen.empty:
                 st.subheader(f"Vista previa del Reporte Diario - {hoja_seleccionada}")
                 st.dataframe(df_resumen, use_container_width=True)
                 
-                # Generar PDF
                 pdf_bytes = crear_pdf(df_resumen, hoja_seleccionada)
                 
-                # Botón de descarga
                 st.download_button(
                     label="📥 Descargar Reporte en PDF",
                     data=pdf_bytes,
